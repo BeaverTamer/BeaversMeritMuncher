@@ -228,7 +228,6 @@
     <div class="api-bar">
       <input type="password" id="apiKeyInput" placeholder="Torn Public/Limited API Key" size="22">
       <button id="syncBtn">Sync API</button>
-      <button id="resetManualBtn" class="secondary" title="Clear manual Done overrides and re-sync from API">Undo Manual</button>
       <button id="clearKeyBtn" class="secondary" title="Remove saved key">Clear Key</button>
     </div>
   </header>
@@ -290,13 +289,7 @@
       <option value="Very Rare">Very Rare</option>
       <option value="Extremely Rare">Extremely Rare</option>
     </select>
-    <select id="sortSelect">
-      <option value="prog_desc">Closest to Finished (% Complete)</option>
-      <option value="circ_desc">Easiest First (Highest Circulation)</option>
-      <option value="circ_asc">Rarest First (Lowest Circulation)</option>
-      <option value="name_asc">Name (A-Z)</option>
-      <option value="id_asc">ID Ascending</option>
-    </select>
+    <button id="sortProgressBtn" class="secondary" title="Sort by closest to finished">Closest to Finished</button>
     <label class="toggle-lbl">
       <input type="checkbox" id="showUnreleased"> Show Unreleased (0 circ)
     </label>
@@ -308,13 +301,12 @@
     <table>
       <thead>
         <tr>
-          <th style="width:42px;">Done</th>
-          <th style="width:74px;">Type</th>
-          <th>Award</th>
-          <th>Requirement</th>
-          <th>Category</th>
-          <th>Rarity</th>
-          <th style="text-align:right;">Circulation</th>
+          <th data-sort="type" style="width:74px; cursor:pointer;">Type</th>
+          <th data-sort="name" style="cursor:pointer;">Award</th>
+          <th data-sort="desc" style="cursor:pointer;">Requirement</th>
+          <th data-sort="category" style="cursor:pointer;">Category</th>
+          <th data-sort="rarity" style="cursor:pointer;">Rarity</th>
+          <th data-sort="circ" style="text-align:right; cursor:pointer;">Circulation</th>
         </tr>
       </thead>
       <tbody id="meritBody"></tbody>
@@ -327,10 +319,26 @@ const AWARDS = [{"kind":"honor","id":1,"name":"I'm Watching You","description":"
   const STORAGE_KEY_API = 'bmm_torn_api_key';
 const STORAGE_KEY_MANUAL = 'bmm_manual_earned';
 
+// Safe storage — works even when localStorage is blocked (sandboxed GitHub Pages, iframes, etc.)
+const memStore = {};
+const safeStorage = {
+  getItem(k) {
+    try { return localStorage.getItem(k); } catch { return memStore[k] ?? null; }
+  },
+  setItem(k, v) {
+    try { localStorage.setItem(k, v); } catch { memStore[k] = v; }
+  },
+  removeItem(k) {
+    try { localStorage.removeItem(k); } catch { delete memStore[k]; }
+  }
+};
+
 let selectedCategory = 'All';
+let currentSort = 'prog_desc';
+let sortDir = -1; // -1 = desc, 1 = asc
 let earnedHonors = new Set();
 let earnedMedals = new Set();
-let manualEarned = new Set(JSON.parse(localStorage.getItem(STORAGE_KEY_MANUAL) || '[]'));
+let manualEarned = new Set(JSON.parse(safeStorage.getItem(STORAGE_KEY_MANUAL) || '[]'));
 let userLevel = 0;
 let userProfile = null;
 let personalStats = null;
@@ -340,7 +348,7 @@ let weaponExpList = null;
 const apiInput = document.getElementById('apiKeyInput');
 const statusMsg = document.getElementById('statusMsg');
 
-const savedKey = localStorage.getItem(STORAGE_KEY_API);
+const savedKey = safeStorage.getItem(STORAGE_KEY_API);
 if (savedKey) apiInput.value = savedKey;
 
 function keyFor(item) {
@@ -357,7 +365,7 @@ function toggleManual(item) {
   const k = keyFor(item);
   if (manualEarned.has(k)) manualEarned.delete(k);
   else manualEarned.add(k);
-  localStorage.setItem(STORAGE_KEY_MANUAL, JSON.stringify([...manualEarned]));
+  safeStorage.setItem(STORAGE_KEY_MANUAL, JSON.stringify([...manualEarned]));
   render();
 }
 
@@ -680,19 +688,21 @@ function getAwardProgress(a) {
           [/illegal|production/, ps.illegalproduction]
         ]
       : [
-          [/grand theft|auto theft|\bgta\b/, cr.auto_theft ?? cr.theft],
-          [/computer|cyber/, cr.computer_crimes ?? cr.cybercrime],
-          [/murder/, cr.murder ?? cr.illicitservices],
-          [/drug/, cr.drug_deals ?? cr.illicitservices],
-          [/bootleg|illegal product|selling illegal|counterfeit/, cr.selling_illegal_products ?? cr.counterfeiting],
-          [/arson.*fraud|fraud.*arson|fraud/, cr.fraud_crimes ?? cr.fraud],
+          [/grand theft|auto theft|\bgta\b/, cr.auto_theft],
+          [/computer/, cr.computer_crimes],
+          [/murder/, cr.murder],
+          [/drug/, cr.drug_deals],
+          [/bootleg|illegal product|selling illegal/, cr.selling_illegal_products],
+          [/arson.*fraud|fraud.*arson/, cr.fraud_crimes],
+          [/fraud/, cr.fraud_crimes],
           [/other/, cr.other],
-          [/theft/, cr.theft]
+          // Only match plain "theft" — not "grand theft auto"
+          [/^theft$|theft(?! auto)/, cr.theft]
         ];
 
     for (const [re, val] of rules) {
       if (re.test(t) && val != null && !Number.isNaN(Number(val))) {
-        const note = isOffenses ? '' : (cr.auto_theft == null ? 'Crimes 2.0 category' : 'Crimes 1.0 legacy');
+        const note = isOffenses ? '' : 'Crimes 1.0 legacy';
         return prog(val, target, isOffenses ? 'offenses' : 'crimes', note);
       }
     }
@@ -714,7 +724,7 @@ async function syncFromTorn() {
     statusMsg.textContent = 'Enter a Torn Public or Limited API key first.';
     return;
   }
-  localStorage.setItem(STORAGE_KEY_API, key);
+  safeStorage.setItem(STORAGE_KEY_API, key);
   statusMsg.textContent = 'Syncing profile, awards, and personal stats from api.torn.com...';
   try {
     const res = await fetch(`https://api.torn.com/user/?selections=basic,profile,honors,medals,personalstats,criminalrecord,weaponexp&key=${encodeURIComponent(key)}`);
@@ -743,7 +753,7 @@ document.getElementById('syncBtn').addEventListener('click', syncFromTorn);
 async function undoManualOverrides() {
   const prevCount = manualEarned.size;
   manualEarned.clear();
-  localStorage.removeItem(STORAGE_KEY_MANUAL);
+  safeStorage.removeItem(STORAGE_KEY_MANUAL);
   if (apiInput.value.trim()) {
     await syncFromTorn();
     statusMsg.textContent = `Cleared ${prevCount} manual override(s) and re-synced from Torn API. ` + statusMsg.textContent;
@@ -753,10 +763,10 @@ async function undoManualOverrides() {
   }
 }
 
-document.getElementById('resetManualBtn').addEventListener('click', undoManualOverrides);
+document.getElementById('syncBtn').addEventListener('click', syncFromTorn);
 
 document.getElementById('clearKeyBtn').addEventListener('click', () => {
-  localStorage.removeItem(STORAGE_KEY_API);
+  safeStorage.removeItem(STORAGE_KEY_API);
   apiInput.value = '';
   earnedHonors.clear();
   earnedMedals.clear();
@@ -769,11 +779,18 @@ document.getElementById('clearKeyBtn').addEventListener('click', () => {
   render();
 });
 
+
+function isLegacyCrime1(a) {
+  const onCrimes2 = criminalRecord && criminalRecord.theft !== undefined && criminalRecord.auto_theft === undefined;
+  return onCrimes2 && a.category === 'Crimes' && /\bcrimes$/i.test(a.description) && !/\boffenses$/i.test(a.description);
+}
+
 function buildCategoryPills() {
   const counts = { All: 0 };
   const showUnrel = document.getElementById('showUnreleased').checked;
   for (const a of AWARDS) {
     if (a.unreleased && !showUnrel) continue;
+    if (isLegacyCrime1(a)) continue;
     counts.All++;
     counts[a.category] = (counts[a.category] || 0) + 1;
   }
@@ -802,7 +819,7 @@ function setProgress(prefix, done, total) {
 }
 
 function updateStats() {
-  const activeAwards = AWARDS.filter(a => !a.unreleased);
+  const activeAwards = AWARDS.filter(a => !a.unreleased && !isLegacyCrime1(a));
   const honorsDone = activeAwards.filter(a => a.kind === 'honor' && isEarned(a)).length;
   const medalsDone = activeAwards.filter(a => a.kind === 'medal' && isEarned(a)).length;
   const activeDone = honorsDone + medalsDone;
@@ -830,7 +847,7 @@ function render() {
   const statusF = document.getElementById('statusFilter').value;
   const kindF = document.getElementById('kindFilter').value;
   const rarityF = document.getElementById('rarityFilter').value;
-  const sortF = document.getElementById('sortSelect').value;
+  const sortF = currentSort;
   const showUnrel = document.getElementById('showUnreleased').checked;
 
   let filtered = AWARDS.filter(a => {
@@ -838,6 +855,8 @@ function render() {
     if (selectedCategory !== 'All' && a.category !== selectedCategory) return false;
     if (kindF !== 'all' && a.kind !== kindF) return false;
     if (rarityF !== 'all' && a.rarity !== rarityF) return false;
+    // Hide legacy Crimes 1.0 awards ("… crimes") when the account is on Crimes 2.0
+    if (isLegacyCrime1(a)) return false;
     const done = isEarned(a);
     if (statusF === 'earned' && !done) return false;
     if (statusF === 'unearned' && done) return false;
@@ -851,16 +870,28 @@ function render() {
   filtered.sort((x, y) => {
     const a = x.award;
     const b = y.award;
-    if (sortF === 'prog_desc') {
+    let cmp = 0;
+    if (sortF === 'prog' || sortF === 'prog_desc') {
       const pa = x.prog ? x.prog.pct : -1;
       const pb = y.prog ? y.prog.pct : -1;
-      if (pb !== pa) return pb - pa;
-      return b.circulation - a.circulation;
+      cmp = pa - pb;
+    } else if (sortF === 'circ') {
+      cmp = a.circulation - b.circulation;
+    } else if (sortF === 'name') {
+      cmp = a.name.localeCompare(b.name);
+    } else if (sortF === 'type') {
+      cmp = a.kind.localeCompare(b.kind) || (a.id - b.id);
+    } else if (sortF === 'desc') {
+      cmp = a.description.localeCompare(b.description);
+    } else if (sortF === 'category') {
+      cmp = a.category.localeCompare(b.category);
+    } else if (sortF === 'rarity') {
+      const order = ['Very Common','Common','Uncommon','Limited','Rare','Very Rare','Extremely Rare','Unknown'];
+      cmp = (order.indexOf(a.rarity) === -1 ? 99 : order.indexOf(a.rarity)) - (order.indexOf(b.rarity) === -1 ? 99 : order.indexOf(b.rarity));
+    } else {
+      cmp = a.id - b.id;
     }
-    if (sortF === 'circ_desc') return b.circulation - a.circulation;
-    if (sortF === 'circ_asc') return a.circulation - b.circulation;
-    if (sortF === 'name_asc') return a.name.localeCompare(b.name);
-    return a.id - b.id;
+    return cmp * sortDir;
   });
 
   const tbody = document.getElementById('meritBody');
@@ -881,7 +912,6 @@ function render() {
     ` : '';
 
     tr.innerHTML = `
-      <td><input type="checkbox" ${done ? 'checked' : ''}></td>
       <td><span class="badge kind-${a.kind}">${a.kind.toUpperCase()} #${a.id}</span></td>
       <td class="name-cell"><strong>${a.name}</strong></td>
       <td>${a.description}${progHtml}</td>
@@ -889,15 +919,45 @@ function render() {
       <td class="${rarityClass}">${a.rarity}</td>
       <td style="text-align:right; font-variant-numeric: tabular-nums;">${a.circulation.toLocaleString()}</td>
     `;
-    tr.querySelector('input[type="checkbox"]').addEventListener('change', () => toggleManual(a));
     frag.appendChild(tr);
   }
   tbody.appendChild(frag);
 }
 
-['searchInput', 'statusFilter', 'kindFilter', 'rarityFilter', 'sortSelect', 'showUnreleased'].forEach(id => {
-  document.getElementById(id).addEventListener('input', render);
-  document.getElementById(id).addEventListener('change', render);
+['searchInput', 'statusFilter', 'kindFilter', 'rarityFilter', 'showUnreleased'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input', render);
+    el.addEventListener('change', render);
+  }
+});
+
+document.getElementById('sortProgressBtn').addEventListener('click', () => {
+  currentSort = 'prog_desc';
+  sortDir = -1;
+  document.querySelectorAll('th[data-sort]').forEach(h => {
+    h.textContent = h.textContent.replace(/ [↑↓]$/, '');
+  });
+  render();
+});
+
+// Clickable column headers for sorting
+document.querySelectorAll('th[data-sort]').forEach(th => {
+  th.addEventListener('click', () => {
+    const key = th.dataset.sort;
+    if (currentSort === key) {
+      sortDir *= -1; // toggle direction
+    } else {
+      currentSort = key;
+      sortDir = (key === 'name' || key === 'category' || key === 'type') ? 1 : -1;
+    }
+    // Update header indicators
+    document.querySelectorAll('th[data-sort]').forEach(h => {
+      h.textContent = h.textContent.replace(/ [↑↓]$/, '');
+    });
+    th.textContent += sortDir === 1 ? ' ↑' : ' ↓';
+    render();
+  });
 });
 
 render();
