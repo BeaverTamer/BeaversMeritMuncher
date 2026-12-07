@@ -66,6 +66,21 @@
   }
   button:hover { background: #2c3e5a; }
   button.secondary { background: var(--panel-alt); border-color: var(--border); }
+  .hub-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 7px 12px;
+    background: #1b3a2b;
+    color: #a5d6a7;
+    border: 1px solid #2e7d32;
+    border-radius: 6px;
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .hub-btn:hover { background: #244d39; color: #fff; }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -226,6 +241,7 @@
       <div class="subtitle">All 737 active Torn Honors & Medals + 30 unreleased Crime medals + 50 Level merits</div>
     </div>
     <div class="api-bar">
+      <a class="hub-btn" href="https://beavertamer.github.io/RazerHub/" target="_blank" rel="noopener noreferrer" title="Open Razers Hub">Razers Hub</a>
       <input type="password" id="apiKeyInput" placeholder="Torn Public/Limited API Key" size="22">
       <button id="syncBtn">Sync API</button>
       <button id="clearKeyBtn" class="secondary" title="Remove saved key">Clear Key</button>
