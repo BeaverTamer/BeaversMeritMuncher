@@ -323,7 +323,7 @@
 </div>
 
 <script>
-const AWARDS =
+const AWARDS = []; // TODO: paste the full awards array here (it was truncated in the original upload)
   const STORAGE_KEY_API = 'bmm_torn_api_key';
 const STORAGE_KEY_MANUAL = 'bmm_manual_earned';
 
@@ -660,46 +660,51 @@ function getAwardProgress(a) {
   }
 
   // 19. Crimes 1.0 (criminalrecord) vs Crimes 2.0 (personalstats)
-  // Legacy Crimes 1.0 awards use "crimes" (e.g. "Commit 1,000 Theft crimes", "Achieve 1,000 theft crimes"),
-  // whereas Crimes 2.0 medals use "offenses" (e.g. "Commit 100 Theft offenses", "Commit a total of 100 criminal offenses").
-  const crimeMatch = desc.match(/^(?:Achieve|Commit(?: a total of)?) ([\d,]+) ([a-z /]+?) (crimes|offenses)$/i);
+  // Use keyword matching so category-specific awards never fall back to the total offenses counter.
+  const crimeMatch = desc.match(/^(?:Achieve|Commit(?: a total of)?) ([\d,]+) (.+?) (crimes|offenses)$/i);
   if (crimeMatch) {
     const target = Number(crimeMatch[1].replace(/,/g, ''));
-    const cType = crimeMatch[2].trim().toLowerCase();
+    const typePart = crimeMatch[2].trim().toLowerCase();
     const unitWord = crimeMatch[3].toLowerCase();
 
     if (unitWord === 'offenses') {
-      // Crimes 2.0 category counters in personalstats
-      const c2Map = {
-        'criminal': ps.criminaloffenses,
-        'vandalism': ps.vandalism,
-        'theft': ps.theft,
-        'counterfeiting': ps.counterfeiting,
-        'fraud': ps.fraud,
-        'illicit service': ps.illicitservices,
-        'cybercrime': ps.cybercrime,
-        'extortion': ps.extortion,
-        'illegal production': ps.illegalproduction
-      };
-      if (c2Map[cType] !== undefined && c2Map[cType] !== null) {
-        return prog(c2Map[cType], target, 'offenses');
+      // Crimes 2.0 — prefer the specific category stat; only use total for "criminal" / total awards
+      let cur = null;
+      if (/\bcriminal\b|\btotal\b/.test(typePart)) {
+        cur = ps.criminaloffenses;
+      } else if (typePart.includes('vandalism')) {
+        cur = ps.vandalism;
+      } else if (typePart.includes('theft')) {
+        cur = ps.theft;
+      } else if (typePart.includes('counterfeit')) {
+        cur = ps.counterfeiting;
+      } else if (typePart.includes('fraud')) {
+        cur = ps.fraud;
+      } else if (typePart.includes('illicit')) {
+        cur = ps.illicitservices;
+      } else if (typePart.includes('cyber')) {
+        cur = ps.cybercrime;
+      } else if (typePart.includes('extortion')) {
+        cur = ps.extortion;
+      } else if (typePart.includes('illegal') || typePart.includes('production')) {
+        cur = ps.illegalproduction;
+      }
+      if (cur !== undefined && cur !== null && !Number.isNaN(Number(cur))) {
+        return prog(cur, target, 'offenses');
       }
     } else {
-      // Legacy Crimes 1.0 category counters in criminalrecord (never fall back to Crimes 2.0 ps.theft / ps.fraud / ps.criminaloffenses)
-      const c1Map = {
-        'theft': cr.theft,
-        'computer': cr.computer_crimes,
-        'murder': cr.murder,
-        'auto theft': cr.auto_theft,
-        'grand theft auto': cr.auto_theft,
-        'drug dealing': cr.drug_deals,
-        'fraud': cr.fraud_crimes,
-        'arson/fraud': cr.fraud_crimes,
-        'bootlegging': cr.selling_illegal_products,
-        'other': cr.other
-      };
-      if (c1Map[cType] !== undefined && c1Map[cType] !== null) {
-        return prog(c1Map[cType], target, 'Crimes 1.0', 'Crimes 1.0 legacy stat');
+      // Legacy Crimes 1.0 — never fall back to Crimes 2.0 counters
+      let cur = null;
+      if (typePart.includes('theft')) cur = cr.theft;
+      else if (typePart.includes('computer')) cur = cr.computer_crimes;
+      else if (typePart.includes('murder')) cur = cr.murder;
+      else if (typePart.includes('auto') || typePart.includes('gta') || typePart.includes('grand')) cur = cr.auto_theft;
+      else if (typePart.includes('drug')) cur = cr.drug_deals;
+      else if (typePart.includes('fraud') || typePart.includes('arson')) cur = cr.fraud_crimes;
+      else if (typePart.includes('bootleg') || typePart.includes('illegal product') || typePart.includes('selling illegal')) cur = cr.selling_illegal_products;
+      else if (typePart.includes('other')) cur = cr.other;
+      if (cur !== undefined && cur !== null && !Number.isNaN(Number(cur))) {
+        return prog(cur, target, 'Crimes 1.0', 'Crimes 1.0 legacy stat');
       }
     }
   }
@@ -723,7 +728,7 @@ async function syncFromTorn() {
   localStorage.setItem(STORAGE_KEY_API, key);
   statusMsg.textContent = 'Syncing profile, awards, and personal stats from api.torn.com...';
   try {
-    const res = await fetch(`https://api.torn.com/user/?selections=basic,profile,honors,medals,personalstats,crimes,weaponexp&key=${encodeURIComponent(key)}`);
+    const res = await fetch(`https://api.torn.com/user/?selections=basic,profile,honors,medals,personalstats,criminalrecord,weaponexp&key=${encodeURIComponent(key)}`);
     const data = await res.json();
     if (data.error) {
       statusMsg.textContent = `Torn API Error ${data.error.code}: ${data.error.error}`;
