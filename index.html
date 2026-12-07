@@ -9764,18 +9764,41 @@ function getAwardProgress(a) {
         return prog(cur, target, 'offenses');
       }
     } else {
-      // Legacy Crimes 1.0 — never fall back to Crimes 2.0 counters
+      // Legacy Crimes 1.0 — check most-specific first so "Grand theft auto" doesn't match "theft"
+      // On Crimes 2.0 accounts the old subcategory fields are gone; only use a field if it exists.
       let cur = null;
-      if (typePart.includes('theft')) cur = cr.theft;
-      else if (typePart.includes('computer')) cur = cr.computer_crimes;
-      else if (typePart.includes('murder')) cur = cr.murder;
-      else if (typePart.includes('auto') || typePart.includes('gta') || typePart.includes('grand')) cur = cr.auto_theft;
-      else if (typePart.includes('drug')) cur = cr.drug_deals;
-      else if (typePart.includes('fraud') || typePart.includes('arson')) cur = cr.fraud_crimes;
-      else if (typePart.includes('bootleg') || typePart.includes('illegal product') || typePart.includes('selling illegal')) cur = cr.selling_illegal_products;
-      else if (typePart.includes('other')) cur = cr.other;
+      let note = 'Crimes 1.0 legacy stat';
+      if (typePart.includes('grand theft') || typePart.includes('auto theft') || typePart.includes('gta')) {
+        cur = cr.auto_theft;
+      } else if (typePart.includes('computer')) {
+        cur = cr.computer_crimes;
+      } else if (typePart.includes('murder')) {
+        cur = cr.murder;
+      } else if (typePart.includes('drug')) {
+        cur = cr.drug_deals;
+      } else if (typePart.includes('bootleg') || typePart.includes('illegal product') || typePart.includes('selling illegal')) {
+        cur = cr.selling_illegal_products;
+      } else if (typePart.includes('arson') && typePart.includes('fraud')) {
+        cur = cr.fraud_crimes;
+      } else if (typePart.includes('fraud')) {
+        cur = cr.fraud_crimes;
+      } else if (typePart.includes('other')) {
+        cur = cr.other;
+      } else if (typePart.includes('theft')) {
+        cur = cr.theft;
+      }
+      // If the old field is missing (Crimes 2.0 account), fall back to the matching new category counter when available
+      if ((cur === undefined || cur === null) && cr.theft !== undefined) {
+        // Player is on Crimes 2.0 — map old award type to the closest new category
+        if (typePart.includes('theft') && !typePart.includes('auto') && !typePart.includes('grand')) cur = cr.theft;
+        else if (typePart.includes('computer') || typePart.includes('cyber')) cur = cr.cybercrime;
+        else if (typePart.includes('fraud') || typePart.includes('arson')) cur = cr.fraud;
+        else if (typePart.includes('drug') || typePart.includes('murder') || typePart.includes('illicit')) cur = cr.illicitservices;
+        else if (typePart.includes('bootleg') || typePart.includes('counterfeit')) cur = cr.counterfeiting;
+        note = 'Crimes 2.0 category (old subcategory unavailable)';
+      }
       if (cur !== undefined && cur !== null && !Number.isNaN(Number(cur))) {
-        return prog(cur, target, 'Crimes 1.0', 'Crimes 1.0 legacy stat');
+        return prog(cur, target, 'crimes', note);
       }
     }
   }
