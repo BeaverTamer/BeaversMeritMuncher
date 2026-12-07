@@ -192,6 +192,30 @@
   .r-ExtremelyRare { color: #ec7063; }
   .r-UnknownRarity { color: #7f8c8d; }
   .status-msg { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .row-prog-wrap {
+    margin-top: 6px;
+    max-width: 300px;
+  }
+  .row-prog-track {
+    width: 100%;
+    height: 5px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .row-prog-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), var(--green));
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .row-prog-text {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
 </style>
 </head>
 <body>
@@ -267,6 +291,7 @@
       <option value="Extremely Rare">Extremely Rare</option>
     </select>
     <select id="sortSelect">
+      <option value="prog_desc">Closest to Finished (% Complete)</option>
       <option value="circ_desc">Easiest First (Highest Circulation)</option>
       <option value="circ_asc">Rarest First (Lowest Circulation)</option>
       <option value="name_asc">Name (A-Z)</option>
@@ -308,6 +333,10 @@ let earnedHonors = new Set();
 let earnedMedals = new Set();
 let manualEarned = new Set(JSON.parse(localStorage.getItem(STORAGE_KEY_MANUAL) || '[]'));
 let userLevel = 0;
+let userProfile = null;
+let personalStats = null;
+let criminalRecord = null;
+let weaponExpList = null;
 
 const apiInput = document.getElementById('apiKeyInput');
 const statusMsg = document.getElementById('statusMsg');
@@ -333,6 +362,356 @@ function toggleManual(item) {
   render();
 }
 
+function fmtVal(val, unit) {
+  if (unit === '$') {
+    if (val >= 1e9) return '$' + (val / 1e9).toFixed(2).replace(/\.00$/, '') + 'B';
+    if (val >= 1e6) return '$' + (val / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
+    return '$' + Math.floor(val).toLocaleString();
+  }
+  if (unit === 'hrs') return (val / 3600).toFixed(1).replace(/\.0$/, '') + ' hrs';
+  if (unit === 'days_sec') return (val / 86400).toFixed(1).replace(/\.0$/, '') + ' days';
+  return Math.floor(val).toLocaleString() + (unit ? ' ' + unit : '');
+}
+
+const RANK_NAMES = [
+  'Beginner','Inexperienced','Rookie','Novice','Below Average','Average','Reasonable',
+  'Above Average','Competent','Highly Competent','Veteran','Distinguished',
+  'Highly Distinguished','Professional','Star','Master','Outstanding','Celebrity',
+  'Supreme','Idolized','Champion','Heroic','Legendary','Elite','Invincible'
+];
+
+function getAwardProgress(a) {
+  if (isEarned(a)) {
+    return { pct: 100, label: 'Completed', known: true };
+  }
+  if (!userProfile && !personalStats && !criminalRecord) {
+    return null;
+  }
+
+  const ps = personalStats || {};
+  const prof = userProfile || {};
+  const cr = criminalRecord || {};
+  const desc = a.description || '';
+  const name = a.name || '';
+
+  const prog = (cur, target, unit = '') => {
+    if (cur === undefined || cur === null || Number.isNaN(Number(cur))) return null;
+    const c = Math.max(0, Number(cur));
+    const pct = Math.min(99.9, (c / target) * 100);
+    return {
+      pct,
+      label: `${fmtVal(c, unit)} / ${fmtVal(target, unit)} (${pct.toFixed(1)}%)`,
+      known: true
+    };
+  };
+
+  // 1. Age / Service years ("Live in Torn for X year(s)")
+  if (/Live in Torn for/i.test(desc) && prof.age !== undefined) {
+    const yearsMatch = desc.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+year/i);
+    const wordMap = { one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10 };
+    const yrs = yearsMatch ? (wordMap[yearsMatch[1].toLowerCase()] || Number(yearsMatch[1])) : 1;
+    const targetDays = yrs * 365;
+    return prog(prof.age, targetDays, 'days');
+  }
+
+  // 2. Faction tenure ("Serve X days in a single faction")
+  const facMatch = desc.match(/Serve ([\d,]+) days in a single faction/i);
+  if (facMatch && prof.faction) {
+    const targetDays = Number(facMatch[1].replace(/,/g, ''));
+    const curDays = prof.faction.days_in_faction || 0;
+    return prog(curDays, targetDays, 'days');
+  }
+
+  // 3. Marriage tenure ("Stay married ... for X days")
+  const marMatch = desc.match(/Stay married(?: to a single person)? for ([\d,]+) days/i);
+  if (marMatch && prof.married) {
+    const targetDays = Number(marMatch[1].replace(/,/g, ''));
+    const curDays = prof.married.duration || 0;
+    return prog(curDays, targetDays, 'days');
+  }
+
+  // 4. Donator days ("Be a donator for X days")
+  const donMatch = desc.match(/Be a donator for ([\d,]+) days/i);
+  if (donMatch) {
+    const targetDays = Number(donMatch[1].replace(/,/g, ''));
+    return prog(ps.daysbeendonator, targetDays, 'days');
+  }
+
+  // 5. Activity hours ("Achieve 1,000 hours of activity on Torn")
+  if (/1,000 hours of activity/i.test(desc)) {
+    return prog(ps.useractivity, 1000 * 3600, 'hrs');
+  }
+
+  // 6. Online daily streak ("Be online every day for 100 days")
+  if (/Be online every day for 100 days/i.test(desc)) {
+    return prog(ps.bestactivestreak || ps.activestreak, 100, 'days');
+  }
+
+  // 7. Levels ("Reach level X")
+  const lvlMatch = desc.match(/^Reach level ([A-Za-z0-9 ]+)$/i);
+  if (lvlMatch && userLevel > 0) {
+    const wordLvl = {
+      five:5, ten:10, fifteen:15, twenty:20, 'twenty five':25, thirty:30,
+      'thirty five':35, forty:40, 'forty five':45, fifty:50, 'fifty five':55,
+      sixty:60, 'sixty five':65, seventy:70, 'seventy five':75, eighty:80,
+      'eighty five':85, ninety:90, 'ninety five':95, 'one hundred':100
+    };
+    const raw = lvlMatch[1].trim().toLowerCase();
+    const targetLvl = wordLvl[raw] || Number(raw);
+    if (targetLvl) return prog(userLevel, targetLvl, 'lvl');
+  }
+
+  // 8. Ranks ("Reach the rank of X")
+  const rankMatch = desc.match(/^Reach the rank of (.+)$/i);
+  if (rankMatch && prof.rank) {
+    const targetIdx = RANK_NAMES.findIndex(r => r.toLowerCase() === rankMatch[1].trim().toLowerCase());
+    const curIdx = RANK_NAMES.findIndex(r => prof.rank.toLowerCase().includes(r.toLowerCase()));
+    if (targetIdx >= 0 && curIdx >= 0) {
+      return prog(curIdx + 1, targetIdx + 1, 'rank');
+    }
+  }
+
+  // 9. Travel destination counts ("Travel to X 50 times")
+  const destMap = {
+    'argentina': 'argtravel',
+    'mexico': 'mextravel',
+    'united arab emirates': 'dubtravel',
+    'hawaii': 'hawtravel',
+    'japan': 'japtravel',
+    'united kingdom': 'lontravel',
+    'south africa': 'soutravel',
+    'switzerland': 'switravel',
+    'china': 'chitravel',
+    'canada': 'cantravel',
+    'cayman islands': 'caytravel'
+  };
+  const destMatch = desc.match(/^Travel to (?:the )?(.+?) (\d+) times$/i);
+  if (destMatch) {
+    const key = destMap[destMatch[1].trim().toLowerCase()];
+    if (key) return prog(ps[key], Number(destMatch[2]), 'trips');
+  }
+  const travAllMatch = desc.match(/^Travel(?: abroad)? ([\d,]+) times$/i);
+  if (travAllMatch) {
+    return prog(ps.traveltimes, Number(travAllMatch[1].replace(/,/g, '')), 'trips');
+  }
+  const importMatch = desc.match(/^Import ([\d,]+) items from abroad$/i);
+  if (importMatch) {
+    return prog(ps.itemsboughtabroad, Number(importMatch[1].replace(/,/g, '')), 'items');
+  }
+  const airDaysMatch = desc.match(/^Spend ([\d,]+) days in the air$/i);
+  if (airDaysMatch) {
+    return prog(ps.traveltime, Number(airDaysMatch[1].replace(/,/g, '')) * 86400, 'days_sec');
+  }
+  if (/Defeat 100 people while abroad/i.test(desc)) {
+    return prog(ps.attackswonabroad, 100, 'wins');
+  }
+
+  // 10. Drugs
+  const drugMap = {
+    'cannabis': 'cantaken',
+    'ecstasy': 'exttaken',
+    'ketamine': 'kettaken',
+    'lsd': 'lsdtaken',
+    'opium': 'opitaken',
+    'shrooms': 'shrtaken',
+    'speed': 'spetaken',
+    'pcp': 'pcptaken',
+    'xanax': 'xantaken',
+    'vicodin': 'victaken'
+  };
+  const drugMatch = desc.match(/^Use (\d+) ([A-Za-z]+)$/i);
+  if (drugMatch && drugMap[drugMatch[2].toLowerCase()]) {
+    return prog(ps[drugMap[drugMatch[2].toLowerCase()]], Number(drugMatch[1]), 'used');
+  }
+
+  // 11. Medical & Revives
+  const medMatch = desc.match(/^Use ([\d,]+) medical items$/i);
+  if (medMatch) return prog(ps.medicalitemsused, Number(medMatch[1].replace(/,/g, '')), 'used');
+  const revMatch = desc.match(/^Revive ([\d,]+) people$/i);
+  if (revMatch) return prog(ps.revives, Number(revMatch[1].replace(/,/g, '')), 'revives');
+  const bloodMatch = desc.match(/^Fill ([\d,]+) empty blood bags$/i);
+  if (bloodMatch) return prog(ps.bloodwithdrawn, Number(bloodMatch[1].replace(/,/g, '')), 'bags');
+  if (/Go to hospital 250 times/i.test(desc)) return prog(ps.hospital, 250, 'times');
+
+  // 12. Jail
+  const bustMatch = desc.match(/^Bust ([\d,]+) people from the Torn City jail$/i);
+  if (bustMatch) return prog(ps.peoplebusted, Number(bustMatch[1].replace(/,/g, '')), 'busts');
+  if (/Make 500 bails from jail/i.test(desc)) return prog(ps.peoplebought, 500, 'bails');
+  if (/Go to jail 250 times/i.test(desc)) return prog(ps.jailed, 250, 'times');
+
+  // 13. Attacking & Chains
+  const winMatch = desc.match(/^Win ([\d,]+) attacks$/i);
+  if (winMatch) return prog(ps.attackswon, Number(winMatch[1].replace(/,/g, '')), 'wins');
+  const defMatch = desc.match(/^(?:Win|Successfully defend against) ([\d,]+) defends?(?: attacks)?$/i);
+  if (defMatch) return prog(ps.defendswon, Number(defMatch[1].replace(/,/g, '')), 'defends');
+  if (/Achieve 1,000 attacks and 1,000 defends/i.test(desc)) {
+    const cur = Math.min(ps.attackswon || 0, 1000) + Math.min(ps.defendswon || 0, 1000);
+    return prog(cur, 2000, 'combined');
+  }
+  const streakMatch = desc.match(/(?:best kill streak|kill streak) of ([\d,]+)/i);
+  if (streakMatch) return prog(ps.bestkillstreak, Number(streakMatch[1].replace(/,/g, '')), 'streak');
+  const critMatch = desc.match(/(?:Achieve|Deal) ([\d,]+) critical hits/i);
+  if (critMatch) return prog(ps.attackcriticalhits, Number(critMatch[1].replace(/,/g, '')), 'crits');
+  if (/Make 100 stealthed attacks/i.test(desc)) return prog(ps.attacksstealthed, 100, 'stealthed');
+  const roundsMatch = desc.match(/^Fire ([\d,]+) rounds$/i);
+  if (roundsMatch) return prog(ps.roundsfired, Number(roundsMatch[1].replace(/,/g, '')), 'rounds');
+  const bountyMatch = desc.match(/^Collect ([\d,]+) bounties$/i);
+  if (bountyMatch) return prog(ps.bountiescollected, Number(bountyMatch[1].replace(/,/g, '')), 'bounties');
+  if (/Earn \$10,000,000 from bounty hunting/i.test(desc)) return prog(ps.totalbountyreward, 10000000, '$');
+  if (/Stalemate 100 times/i.test(desc)) return prog((ps.attacksdraw || 0) + (ps.defendsstalemated || 0), 100, 'stalemates');
+  const escMatch = desc.match(/^Successfully escape from ([\d,]+) foes$/i);
+  if (escMatch) return prog(ps.yourunaway, Number(escMatch[1].replace(/,/g, '')), 'escapes');
+  const foeEscMatch = desc.match(/^Have ([\d,]+) enemies escape from you/i);
+  if (foeEscMatch) return prog(ps.theyrunaway, Number(foeEscMatch[1].replace(/,/g, '')), 'escapes');
+  const respMatch = desc.match(/^Earn ([\d,]+) respect for your faction$/i);
+  if (respMatch) return prog(ps.respectforfaction, Number(respMatch[1].replace(/,/g, '')), 'respect');
+  if (/Assist in 250 attacks/i.test(desc)) return prog(ps.attacksassisted, 250, 'assists');
+  if (/Achieve 100 one hit kills/i.test(desc)) return prog(ps.onehitkills, 100, 'OHKs');
+  const totDmgMatch = desc.match(/^Deal over ([\d,]+) total damage$/i);
+  if (totDmgMatch) return prog(ps.attackdamage, Number(totDmgMatch[1].replace(/,/g, '')), 'dmg');
+  const singleDmgMatch = desc.match(/^Deal at least ([\d,]+) damage in a single hit$/i);
+  if (singleDmgMatch) return prog(ps.bestdamage, Number(singleDmgMatch[1].replace(/,/g, '')), 'dmg');
+  if (/Achieve 10,000 hits/i.test(desc)) return prog(ps.attackhits, 10000, 'hits');
+  if (/Win 250 unarmored fights/i.test(desc)) return prog(ps.unarmoredwon, 250, 'wins');
+
+  // 14. Weapons & Special Ammo
+  const weapMap = {
+    'mechanical weapons': 'chahits',
+    'heavy artillery': 'heahits',
+    'clubbing weapons': 'axehits',
+    'temporary weapons': 'grehits',
+    'machine guns': 'machits',
+    'pistols': 'pishits',
+    'rifles': 'rifhits',
+    'shotguns': 'shohits',
+    'smgs': 'smghits',
+    'piercing weapons': 'piehits',
+    'slashing weapons': 'slahits',
+    'fists or kick': 'h2hhits'
+  };
+  const weapMatch = desc.match(/^Achieve 100 finishing hits with (.+)$/i);
+  if (weapMatch && weapMap[weapMatch[1].trim().toLowerCase()]) {
+    return prog(ps[weapMap[weapMatch[1].trim().toLowerCase()]], 100, 'kills');
+  }
+  const specAmmoMatch = desc.match(/^Use ([\d,]+) rounds of special ammunition$/i);
+  if (specAmmoMatch) return prog(ps.specialammoused, Number(specAmmoMatch[1].replace(/,/g, '')), 'rounds');
+  if (/Use 2,500 Hollow Point rounds/i.test(desc)) return prog(ps.hollowammoused, 2500, 'rounds');
+  if (/Use 2,500 Piercing rounds/i.test(desc)) return prog(ps.piercingammoused, 2500, 'rounds');
+  if (/Use 2,500 Incendiary rounds/i.test(desc)) return prog(ps.incendiaryammoused, 2500, 'rounds');
+  if (/Use 2,500 Tracer rounds/i.test(desc)) return prog(ps.tracerammoused, 2500, 'rounds');
+  if (weaponExpList && /Achieve 100% EXP on 25 different weapons/i.test(desc)) {
+    const maxed = Array.isArray(weaponExpList) ? weaponExpList.filter(w => Number(w.exp) >= 100).length : 0;
+    return prog(maxed, 25, 'weapons');
+  }
+
+  // 15. Items, Dumping, Bazaar, Auctions
+  const cityFindMatch = desc.match(/^Find ([\d,]+) items in the city$/i);
+  if (cityFindMatch) return prog(ps.cityfinds, Number(cityFindMatch[1].replace(/,/g, '')), 'found');
+  if (/Find 1,000 items in the dump/i.test(desc)) return prog(ps.dumpfinds, 1000, 'found');
+  if (/Have 100 customers buy from your bazaar/i.test(desc)) return prog(ps.bazaarcustomers, 100, 'customers');
+  if (/Trash 5,000 items/i.test(desc)) return prog(ps.itemsdumped, 5000, 'trashed');
+  if (/Win 10 auctions/i.test(desc)) return prog(ps.auctionswon, 10, 'won');
+  if (/Drink 500 bottles of alcohol/i.test(desc)) return prog(ps.alcoholused, 500, 'drunk');
+  if (/Eat 500 bags of candy/i.test(desc)) return prog(ps.candyused, 500, 'eaten');
+  if (/Drink 500 cans of energy drink/i.test(desc)) return prog(ps.energydrinkused, 500, 'drunk');
+  if (/Read 10 books/i.test(desc)) return prog(ps.booksread, 10, 'read');
+
+  // 16. Education, Work, Missions, Racing
+  const jpMatch = desc.match(/^Use ([\d,]+) job points$/i);
+  if (jpMatch) return prog(ps.jobpointsused, Number(jpMatch[1].replace(/,/g, '')), 'JP');
+  const eduMatch = desc.match(/^Complete ([\d,]+) education courses$/i);
+  if (eduMatch) return prog(ps.coursescompleted, Number(eduMatch[1].replace(/,/g, '')), 'courses');
+  if (/Attain 100,000 endurance/i.test(desc)) return prog(ps.endurance, 100000, 'end');
+  if (/Attain 100,000 intelligence/i.test(desc)) return prog(ps.intelligence, 100000, 'int');
+  if (/Attain 100,000 manual labor/i.test(desc)) return prog(ps.manual, 100000, 'man');
+  if (/Achieve 10,000 in any working stat/i.test(desc)) {
+    const bestWork = Math.max(ps.endurance || 0, ps.intelligence || 0, ps.manual || 0);
+    return prog(bestWork, 10000, 'work stat');
+  }
+  if (/Earn 10,000 mission credits/i.test(desc)) return prog(ps.missioncreditsearned, 10000, 'credits');
+  if (/Complete 1,000 contracts/i.test(desc)) return prog(ps.contractscompleted, 1000, 'contracts');
+  if (/Win 100 races/i.test(desc)) return prog(ps.raceswon, 100, 'wins');
+  if (/Reach a racing skill of 10/i.test(desc)) return prog(ps.racingskill, 10, 'skill');
+  if (/Earn 2,500 racing points/i.test(desc)) return prog(ps.racingpointsearned, 2500, 'pts');
+
+  // 17. Gym & Battle Stats
+  const statMap = {
+    'defense': ps.defense,
+    'dexterity': ps.dexterity,
+    'speed': ps.speed,
+    'strength': ps.strength,
+    'total stats': (ps.strength || 0) + (ps.defense || 0) + (ps.speed || 0) + (ps.dexterity || 0)
+  };
+  const bsMatch = desc.match(/^(?:Gain|Attain) ([\d,]+) (defense|dexterity|speed|strength|total stats)$/i);
+  if (bsMatch) {
+    const val = statMap[bsMatch[2].toLowerCase()];
+    if (val > 0) return prog(val, Number(bsMatch[1].replace(/,/g, '')), '');
+  }
+
+  // 18. General & Progression / Referrals / Money
+  if (/Code 100 viruses/i.test(desc)) return prog(ps.virusescoded, 100, 'viruses');
+  const totAwMatch = desc.match(/^Achieve ([\d,]+) total awards$/i);
+  if (totAwMatch) return prog(ps.awards || (earnedHonors.size + earnedMedals.size), Number(totAwMatch[1].replace(/,/g, '')), 'awards');
+  if (/Refill your energy bar 250 times/i.test(desc)) return prog(ps.refills, 250, 'refills');
+  if (/Refill your nerve bar 250 times/i.test(desc)) return prog(ps.nerverefills, 250, 'refills');
+  if (/Refill your casino tokens 250 times/i.test(desc)) return prog(ps.tokenrefills, 250, 'refills');
+  if (/Sell 1,000 points on the market/i.test(desc)) return prog(ps.pointssold, 1000, 'pts');
+  if (/Refer one friend/i.test(desc)) return prog(ps.refers, 1, 'referrals');
+  if (/Refer two friends/i.test(desc)) return prog(ps.refers, 2, 'referrals');
+  if (/Refer three friends/i.test(desc)) return prog(ps.refers, 3, 'referrals');
+  if (/Receive 100 stock payouts/i.test(desc)) return prog(ps.stockpayouts, 100, 'payouts');
+  if (/Achieve \$1,000,000,000 in total profits in the stock market/i.test(desc)) return prog(ps.stockprofits, 1000000000, '$');
+  if (/Achieve \$1,000,000,000 in total losses in the stock market/i.test(desc)) return prog(ps.stocklosses, 1000000000, '$');
+  const nwMatch = desc.match(/^Have a recorded networth value of \$([\d,]+) for at least (\d+) days$/i);
+  if (nwMatch && ps.networth !== undefined) {
+    const reqNw = Number(nwMatch[1].replace(/,/g, ''));
+    const curNw = Number(ps.networth || 0);
+    if (curNw < reqNw) {
+      return prog(curNw, reqNw, '$');
+    } else {
+      return { pct: 99, label: `Networth met (${fmtVal(curNw, '$')} / ${fmtVal(reqNw, '$')}) — waiting ${nwMatch[2]}d hold`, known: true };
+    }
+  }
+
+  // 19. Crimes 1.0 & 2.0 Counters
+  const crimeMatch = desc.match(/^(?:Achieve|Commit(?: a total of)?) ([\d,]+) ([a-z /]+?) (?:crimes|offenses)$/i);
+  if (crimeMatch) {
+    const target = Number(crimeMatch[1].replace(/,/g, ''));
+    const cType = crimeMatch[2].trim().toLowerCase();
+    const crMap = {
+      'criminal': ps.criminaloffenses ?? cr.total,
+      'theft': ps.theft ?? cr.theft,
+      'computer': ps.cybercrime ?? cr.computer_crimes,
+      'cybercrime': ps.cybercrime ?? cr.computer_crimes,
+      'murder': cr.murder,
+      'auto theft': cr.auto_theft,
+      'grand theft auto': cr.auto_theft,
+      'drug dealing': cr.drug_deals,
+      'fraud': ps.fraud ?? cr.fraud_crimes,
+      'arson/fraud': cr.fraud_crimes,
+      'bootlegging': cr.selling_illegal_products,
+      'other': cr.other,
+      'vandalism': ps.vandalism,
+      'counterfeiting': ps.counterfeiting,
+      'illicit service': ps.illicitservices,
+      'extortion': ps.extortion,
+      'illegal production': ps.illegalproduction
+    };
+    if (crMap[cType] !== undefined && crMap[cType] !== null) {
+      return prog(crMap[cType], target, 'crimes');
+    }
+  }
+  if (/Participate in 100 organized crimes/i.test(desc)) {
+    return prog(ps.organisedcrimes, 100, 'OCs');
+  }
+
+  // 20. Hunting skill
+  const huntMatch = desc.match(/^Achieve (\d+) skill in hunting$/i);
+  if (huntMatch) return prog(ps.huntskill, Number(huntMatch[1]), 'skill');
+
+  return null;
+}
+
 async function syncFromTorn() {
   const key = apiInput.value.trim();
   if (!key) {
@@ -340,9 +719,9 @@ async function syncFromTorn() {
     return;
   }
   localStorage.setItem(STORAGE_KEY_API, key);
-  statusMsg.textContent = 'Syncing with api.torn.com...';
+  statusMsg.textContent = 'Syncing profile, awards, and personal stats from api.torn.com...';
   try {
-    const res = await fetch(`https://api.torn.com/user/?selections=basic,honors,medals&key=${encodeURIComponent(key)}`);
+    const res = await fetch(`https://api.torn.com/user/?selections=basic,profile,honors,medals,personalstats,crimes,weaponexp&key=${encodeURIComponent(key)}`);
     const data = await res.json();
     if (data.error) {
       statusMsg.textContent = `Torn API Error ${data.error.code}: ${data.error.error}`;
@@ -353,7 +732,11 @@ async function syncFromTorn() {
     earnedHonors = new Set(rawHonors.map(Number));
     earnedMedals = new Set(rawMedals.map(Number));
     userLevel = data.level || 0;
-    statusMsg.textContent = `Synced for ${data.name} [ID ${data.player_id}] (Level ${userLevel}) at ${new Date().toLocaleTimeString()}.`;
+    userProfile = data;
+    personalStats = data.personalstats || {};
+    criminalRecord = data.criminalrecord || {};
+    weaponExpList = data.weaponexp || null;
+    statusMsg.textContent = `Synced for ${data.name} [ID ${data.player_id}] (Level ${userLevel}, Age ${data.age || '?'}d) at ${new Date().toLocaleTimeString()}.`;
     render();
   } catch (err) {
     statusMsg.textContent = 'Network error reaching api.torn.com.';
@@ -382,6 +765,10 @@ document.getElementById('clearKeyBtn').addEventListener('click', () => {
   earnedHonors.clear();
   earnedMedals.clear();
   userLevel = 0;
+  userProfile = null;
+  personalStats = null;
+  criminalRecord = null;
+  weaponExpList = null;
   statusMsg.textContent = 'API key cleared from localStorage.';
   render();
 });
@@ -463,9 +850,17 @@ function render() {
       if (!hay.includes(q)) return false;
     }
     return true;
-  });
+  }).map(a => ({ award: a, prog: getAwardProgress(a) }));
 
-  filtered.sort((a, b) => {
+  filtered.sort((x, y) => {
+    const a = x.award;
+    const b = y.award;
+    if (sortF === 'prog_desc') {
+      const pa = x.prog ? x.prog.pct : -1;
+      const pb = y.prog ? y.prog.pct : -1;
+      if (pb !== pa) return pb - pa;
+      return b.circulation - a.circulation;
+    }
     if (sortF === 'circ_desc') return b.circulation - a.circulation;
     if (sortF === 'circ_asc') return a.circulation - b.circulation;
     if (sortF === 'name_asc') return a.name.localeCompare(b.name);
@@ -476,17 +871,24 @@ function render() {
   tbody.innerHTML = '';
   const frag = document.createDocumentFragment();
 
-  for (const a of filtered) {
+  for (const { award: a, prog } of filtered) {
     const done = isEarned(a);
     const tr = document.createElement('tr');
     if (done) tr.className = 'done';
 
     const rarityClass = 'r-' + (a.rarity || '').replace(/\s+/g, '');
+    const progHtml = (prog && !done) ? `
+      <div class="row-prog-wrap">
+        <div class="row-prog-track"><div class="row-prog-fill" style="width:${prog.pct.toFixed(1)}%"></div></div>
+        <div class="row-prog-text">${prog.label}</div>
+      </div>
+    ` : '';
+
     tr.innerHTML = `
       <td><input type="checkbox" ${done ? 'checked' : ''}></td>
       <td><span class="badge kind-${a.kind}">${a.kind.toUpperCase()} #${a.id}</span></td>
       <td class="name-cell"><strong>${a.name}</strong></td>
-      <td>${a.description}</td>
+      <td>${a.description}${progHtml}</td>
       <td><span class="badge">${a.category}</span></td>
       <td class="${rarityClass}">${a.rarity}</td>
       <td style="text-align:right; font-variant-numeric: tabular-nums;">${a.circulation.toLocaleString()}</td>
