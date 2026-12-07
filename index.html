@@ -298,8 +298,10 @@ async function syncFromTorn() {
       statusMsg.textContent = `Torn API Error ${data.error.code}: ${data.error.error}`;
       return;
     }
-    earnedHonors = new Set(data.honors || []);
-    earnedMedals = new Set(data.medals || []);
+    const rawHonors = data.honors_awarded || data.honors || [];
+    const rawMedals = data.medals_awarded || data.medals || [];
+    earnedHonors = new Set(rawHonors.map(Number));
+    earnedMedals = new Set(rawMedals.map(Number));
     userLevel = data.level || 0;
     statusMsg.textContent = `Synced for ${data.name} [ID ${data.player_id}] (Level ${userLevel}) at ${new Date().toLocaleTimeString()}.`;
     render();
