@@ -80,6 +80,30 @@
   }
   .stat-label { color: var(--muted); font-size: 11px; text-transform: uppercase; }
   .stat-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+  .progress-track {
+    width: 100%;
+    height: 6px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 7px;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--green));
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+  }
   .controls {
     display: flex;
     flex-wrap: wrap;
@@ -180,6 +204,7 @@
     <div class="api-bar">
       <input type="password" id="apiKeyInput" placeholder="Torn Public/Limited API Key" size="22">
       <button id="syncBtn">Sync API</button>
+      <button id="resetManualBtn" class="secondary" title="Clear manual Done overrides and re-sync from API">Undo Manual</button>
       <button id="clearKeyBtn" class="secondary" title="Remove saved key">Clear Key</button>
     </div>
   </header>
@@ -187,11 +212,36 @@
   <div id="statusMsg" class="status-msg">Local key storage only — never sent anywhere except api.torn.com.</div>
 
   <div class="stats-grid">
-    <div class="stat-card"><div class="stat-label">Active Awards</div><div class="stat-val" id="statActive">0 / 737</div></div>
-    <div class="stat-card"><div class="stat-label">Honors Earned</div><div class="stat-val" id="statHonors">0 / 392</div></div>
-    <div class="stat-card"><div class="stat-label">Medals Earned</div><div class="stat-val" id="statMedals">0 / 345</div></div>
-    <div class="stat-card"><div class="stat-label">Level Buyables</div><div class="stat-val" id="statLevel">0 / 50</div></div>
-    <div class="stat-card"><div class="stat-label">Total Merits</div><div class="stat-val" id="statTotal">0 / 787</div></div>
+    <div class="stat-card">
+      <div class="stat-label">Active Awards</div>
+      <div class="stat-val" id="statActive">0 / 737</div>
+      <div class="progress-track"><div class="progress-fill" id="barActive"></div></div>
+      <div class="progress-meta"><span id="pctActive">0.0%</span><span id="remActive">737 left</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Honors Earned</div>
+      <div class="stat-val" id="statHonors">0 / 392</div>
+      <div class="progress-track"><div class="progress-fill" id="barHonors"></div></div>
+      <div class="progress-meta"><span id="pctHonors">0.0%</span><span id="remHonors">392 left</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Medals Earned</div>
+      <div class="stat-val" id="statMedals">0 / 345</div>
+      <div class="progress-track"><div class="progress-fill" id="barMedals"></div></div>
+      <div class="progress-meta"><span id="pctMedals">0.0%</span><span id="remMedals">345 left</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Level Buyables</div>
+      <div class="stat-val" id="statLevel">0 / 50</div>
+      <div class="progress-track"><div class="progress-fill" id="barLevel"></div></div>
+      <div class="progress-meta"><span id="pctLevel">0.0%</span><span id="remLevel">50 left</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Total Merits</div>
+      <div class="stat-val" id="statTotal">0 / 787</div>
+      <div class="progress-track"><div class="progress-fill" id="barTotal"></div></div>
+      <div class="progress-meta"><span id="pctTotal">0.0%</span><span id="remTotal">787 left</span></div>
+    </div>
   </div>
 
   <div class="controls">
@@ -311,6 +361,21 @@ async function syncFromTorn() {
 }
 
 document.getElementById('syncBtn').addEventListener('click', syncFromTorn);
+async function undoManualOverrides() {
+  const prevCount = manualEarned.size;
+  manualEarned.clear();
+  localStorage.removeItem(STORAGE_KEY_MANUAL);
+  if (apiInput.value.trim()) {
+    await syncFromTorn();
+    statusMsg.textContent = `Cleared ${prevCount} manual override(s) and re-synced from Torn API. ` + statusMsg.textContent;
+  } else {
+    statusMsg.textContent = `Cleared ${prevCount} manual override(s). Enter an API key and click Sync API to pull from Torn.`;
+    render();
+  }
+}
+
+document.getElementById('resetManualBtn').addEventListener('click', undoManualOverrides);
+
 document.getElementById('clearKeyBtn').addEventListener('click', () => {
   localStorage.removeItem(STORAGE_KEY_API);
   apiInput.value = '';
@@ -344,18 +409,34 @@ function buildCategoryPills() {
   }
 }
 
+function setProgress(prefix, done, total) {
+  const safeTotal = Math.max(1, total);
+  const pct = Math.min(100, Math.max(0, (done / safeTotal) * 100));
+  const rem = Math.max(0, total - done);
+  document.getElementById(`bar${prefix}`).style.width = `${pct.toFixed(1)}%`;
+  document.getElementById(`pct${prefix}`).textContent = `${pct.toFixed(1)}%`;
+  document.getElementById(`rem${prefix}`).textContent = `${rem.toLocaleString()} left`;
+}
+
 function updateStats() {
   const activeAwards = AWARDS.filter(a => !a.unreleased);
   const honorsDone = activeAwards.filter(a => a.kind === 'honor' && isEarned(a)).length;
   const medalsDone = activeAwards.filter(a => a.kind === 'medal' && isEarned(a)).length;
+  const activeDone = honorsDone + medalsDone;
   const levelMerits = Math.min(50, Math.floor(userLevel / 2));
-  const totalDone = honorsDone + medalsDone + levelMerits;
+  const totalDone = activeDone + levelMerits;
 
-  document.getElementById('statActive').textContent = `${honorsDone + medalsDone} / 737`;
+  document.getElementById('statActive').textContent = `${activeDone} / 737`;
   document.getElementById('statHonors').textContent = `${honorsDone} / 392`;
   document.getElementById('statMedals').textContent = `${medalsDone} / 345`;
   document.getElementById('statLevel').textContent = `${levelMerits} / 50`;
   document.getElementById('statTotal').textContent = `${totalDone} / 787`;
+
+  setProgress('Active', activeDone, 737);
+  setProgress('Honors', honorsDone, 392);
+  setProgress('Medals', medalsDone, 345);
+  setProgress('Level', levelMerits, 50);
+  setProgress('Total', totalDone, 787);
 }
 
 function render() {
