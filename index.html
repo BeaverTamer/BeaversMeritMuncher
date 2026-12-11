@@ -231,9 +231,38 @@
     margin-top: 2px;
     font-variant-numeric: tabular-nums;
   }
+
+  /* ===== Lock Screen (from Razers War Tracker) ===== */
+  #lockScreen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #lockScreen[hidden] { display: none !important; }
+  .lock-card { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 22px; }
+  .lock-card h1 { margin: 0 0 8px; font-size: 1.05rem; font-weight: 600; text-align: center; }
+  .lock-banner { display: block; width: 100%; height: auto; border-radius: 6px; margin-bottom: 14px; }
+  .lock-card p { margin: 0; color: var(--muted); font-size: 0.9rem; line-height: 1.45; }
+  .lock-card input { width: 100%; margin: 14px 0; }
+  .lock-actions { display: flex; gap: 8px; }
+  .lock-error { color: #ef9a9a; min-height: 1.2em; margin-top: 12px; }
+  #app { display: none; }
+  #app.unlocked { display: block; }
+
 </style>
 </head>
 <body>
+
+  <div id="lockScreen">
+    <form class="lock-card" id="lockForm">
+      <img class="lock-banner" src="razers.png" alt="Razers" />
+      <h1>Welcome Razers, please input a public key.</h1>
+      <input id="lockKey" type="password" autocomplete="off" placeholder="Public Torn API key" />
+      <div class="lock-actions">
+        <button type="submit" class="load-btn" style="background:#1565c0;border-color:#1976d2;">Unlock</button>
+        <button type="button" class="toggle-btn secondary" id="lockShow">Show</button>
+      </div>
+      <p class="lock-error" id="lockError"></p>
+    </form>
+  </div>
+  <div id="app">
+
 <div class="wrap">
   <header>
     <div>
@@ -348,6 +377,221 @@ const safeStorage = {
     try { localStorage.removeItem(k); } catch { delete memStore[k]; }
   }
 };
+
+
+// ===== Razers Faction Verification (ported from War Tracker) =====
+const OUR_FACTIONS = [
+  { id: 40449, name: "Razers" },
+  { id: 48277, name: "HellRazers" },
+  { id: 48628, name: "OccamsRazers" },
+  { id: 40385, name: "RazerResistance" }
+];
+const OVERRIDE_USER_IDS = { beavertamer: 0, trex: 0 };
+const VERIFY_MS = 12 * 60 * 60 * 1000;
+let verifyTimer = null;
+let boardStarted = false;
+let currentUserName = "";
+let currentUserId = 0;
+let currentUserFactionId = 0;
+let currentUserPosition = "";
+
+function normHandle(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+function isSuperAdmin() {
+  const handle = normHandle(currentUserName);
+  if (handle === "beavertamer" || handle === "trex") return true;
+  if (currentUserId && ((OVERRIDE_USER_IDS.beavertamer && currentUserId === Number(OVERRIDE_USER_IDS.beavertamer)) ||
+      (OVERRIDE_USER_IDS.trex && currentUserId === Number(OVERRIDE_USER_IDS.trex)))) {
+    return true;
+  }
+  return false;
+}
+function rememberUser(name, id, factionId, position) {
+  if (name) {
+    currentUserName = String(name);
+    try { sessionStorage.setItem("razers_user_name", currentUserName); } catch(e) {}
+  }
+  const n = Number(id || 0);
+  if (n) {
+    currentUserId = n;
+    try { sessionStorage.setItem("razers_user_id", String(n)); } catch(e) {}
+  }
+  const fid = Number(factionId || 0);
+  if (fid) {
+    currentUserFactionId = fid;
+    try { sessionStorage.setItem("razers_user_faction_id", String(fid)); } catch(e) {}
+  }
+  if (typeof position === "string" && position) {
+    currentUserPosition = position;
+    try { sessionStorage.setItem("razers_user_position", currentUserPosition); } catch(e) {}
+  }
+}
+
+function saveApiKey(val) {
+  if (!val) return;
+  safeStorage.setItem("torn_pub_key", val);
+  safeStorage.setItem(STORAGE_KEY_API, val);
+  try {
+    document.cookie = "torn_pub_key=" + encodeURIComponent(val) + "; max-age=31536000; path=/; SameSite=Lax";
+  } catch(e) {}
+}
+function loadSavedApiKey() {
+  try {
+    const urlKey = new URLSearchParams(window.location.search).get("key");
+    if (urlKey && urlKey.trim().length >= 16) { saveApiKey(urlKey.trim()); return urlKey.trim(); }
+  } catch(e) {}
+  const lsKey = safeStorage.getItem("torn_pub_key") || safeStorage.getItem(STORAGE_KEY_API);
+  if (lsKey) return lsKey;
+  try {
+    const match = document.cookie.match(/(?:^|;\s*)torn_pub_key=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  } catch(e) { return ""; }
+}
+function verifiedAge() {
+  const at = Number(safeStorage.getItem("razers_verified_at") || 0);
+  return at ? Date.now() - at : VERIFY_MS;
+}
+function clearSavedKey() {
+  safeStorage.removeItem("torn_pub_key");
+  safeStorage.removeItem(STORAGE_KEY_API);
+  safeStorage.removeItem("razers_verified_at");
+  try { document.cookie = "torn_pub_key=; Max-Age=0; path=/; SameSite=Lax"; } catch(e) {}
+}
+function scheduleVerify() {
+  if (verifyTimer) clearTimeout(verifyTimer);
+  verifyTimer = setTimeout(runVerify, Math.max(1000, VERIFY_MS - verifiedAge()));
+}
+
+async function fetchTornApi(endpointPath) {
+  const directUrl = "https://api.torn.com" + endpointPath;
+  const proxies = [
+    directUrl,
+    "https://api.allorigins.win/raw?url=" + encodeURIComponent(directUrl),
+    "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(directUrl)
+  ];
+  let lastErr = null;
+  for (const url of proxies) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error.error || data.error);
+      return data;
+    } catch (err) { lastErr = err; }
+  }
+  throw lastErr || new Error("Network error");
+}
+
+async function readOwner(key) {
+  const data = await fetchTornApi("/v2/user?selections=basic,faction&key=" + encodeURIComponent(key) + "&comment=MeritMuncher");
+  const faction = data.faction || {};
+  const profile = data.profile || {};
+  const pName = profile.name || data.name;
+  const pId = profile.id || profile.player_id || data.id || data.player_id || 0;
+  const fId = Number(faction.id || faction.faction_id || profile.faction_id || 0);
+  const pos = String(faction.position || profile.position || "");
+  if (pName || pId || fId || pos) rememberUser(pName, pId, fId, pos);
+  return { factionId: fId, factionName: faction.name || faction.faction_name || "no faction", playerName: pName || "This key" };
+}
+
+function lockBoard(message) {
+  clearSavedKey();
+  if (apiInput) apiInput.value = "";
+  if (verifyTimer) { clearTimeout(verifyTimer); verifyTimer = null; }
+  boardStarted = false;
+  const app = document.getElementById("app");
+  const lock = document.getElementById("lockScreen");
+  if (app) app.classList.remove("unlocked");
+  if (lock) lock.hidden = false;
+  const lockError = document.getElementById("lockError");
+  if (lockError) lockError.textContent = message || "";
+}
+
+async function runVerify() {
+  const key = (apiInput && apiInput.value.trim()) || loadSavedApiKey();
+  if (!key) return;
+  try {
+    const who = await readOwner(key);
+    if (!OUR_FACTIONS.some(f => f.id === who.factionId)) {
+      lockBoard(who.playerName + " is no longer in a Razer faction.");
+      return;
+    }
+    safeStorage.setItem("razers_verified_at", String(Date.now()));
+    scheduleVerify();
+  } catch (err) {
+    verifyTimer = setTimeout(runVerify, 30 * 60 * 1000);
+  }
+}
+
+async function openBoard(key) {
+  const lock = document.getElementById("lockScreen");
+  const app = document.getElementById("app");
+  if (lock) lock.hidden = true;
+  if (app) app.classList.add("unlocked");
+  if (apiInput) apiInput.value = key;
+  saveApiKey(key);
+  if (!boardStarted) {
+    boardStarted = true;
+    // Existing render + optional auto-sync
+    render();
+    if (key) syncFromTorn();
+  }
+  scheduleVerify();
+}
+
+async function tryUnlock(raw) {
+  const key = (raw || "").trim();
+  const lockError = document.getElementById("lockError");
+  if (!/^[A-Za-z0-9]{16,32}$/.test(key)) {
+    if (lockError) lockError.textContent = "Enter the 16-character public key from Torn. Not your email login.";
+    return;
+  }
+  if (lockError) lockError.textContent = "Checking…";
+  try {
+    const who = await readOwner(key);
+    if (!OUR_FACTIONS.some(f => f.id === who.factionId)) {
+      clearSavedKey();
+      if (lockError) lockError.textContent = who.playerName + " is in " + (who.factionId ? who.factionName : "no faction") + ". Only Razers, HellRazers, OccamsRazers, and RazerResistance can open this board.";
+      return;
+    }
+    safeStorage.setItem("razers_verified_at", String(Date.now()));
+    openBoard(key);
+  } catch (err) {
+    if (lockError) lockError.textContent = (err && err.message) ? err.message : "Could not reach Torn.";
+  }
+}
+
+function setupLockScreen() {
+  const lockKeyInput = document.getElementById("lockKey");
+  const lockError = document.getElementById("lockError");
+  const lockForm = document.getElementById("lockForm");
+  const lockShow = document.getElementById("lockShow");
+  if (lockShow && lockKeyInput) {
+    lockShow.onclick = function () {
+      if (lockKeyInput.type === "password") { lockKeyInput.type = "text"; this.textContent = "Hide"; }
+      else { lockKeyInput.type = "password"; this.textContent = "Show"; }
+    };
+  }
+  if (lockForm) {
+    lockForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      tryUnlock(lockKeyInput ? lockKeyInput.value : "");
+    });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    const key = (apiInput && apiInput.value.trim()) || loadSavedApiKey();
+    if (key && verifiedAge() >= VERIFY_MS) runVerify();
+  });
+
+  const savedKey = loadSavedApiKey();
+  if (savedKey) {
+    if (lockKeyInput) lockKeyInput.value = savedKey;
+    if (verifiedAge() < VERIFY_MS) openBoard(savedKey);
+    else tryUnlock(savedKey);
+  }
+}
 
 let selectedCategory = 'All';
 let currentSort = 'prog_desc';
@@ -794,7 +1038,7 @@ async function undoManualOverrides() {
 document.getElementById('syncBtn').addEventListener('click', syncFromTorn);
 
 document.getElementById('clearKeyBtn').addEventListener('click', () => {
-  safeStorage.removeItem(STORAGE_KEY_API);
+  clearSavedKey();
   apiInput.value = '';
   earnedHonors.clear();
   earnedMedals.clear();
@@ -803,8 +1047,9 @@ document.getElementById('clearKeyBtn').addEventListener('click', () => {
   personalStats = null;
   criminalRecord = null;
   weaponExpList = null;
-  statusMsg.textContent = 'API key cleared from localStorage.';
+  statusMsg.textContent = 'API key cleared. Board locked.';
   render();
+  lockBoard('Key cleared. Please unlock again.');
 });
 
 
@@ -988,8 +1233,8 @@ document.querySelectorAll('th[data-sort]').forEach(th => {
   });
 });
 
-render();
-if (savedKey) syncFromTorn();
+setupLockScreen();
 </script>
+  </div>
 </body>
 </html>
